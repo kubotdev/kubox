@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 type Slice struct {
@@ -16,6 +17,8 @@ type Slice struct {
 	Quotas        Quotas        `yaml:"quotas"`
 	NetworkPolicy NetworkPolicy `yaml:"networkPolicy"`
 	Toolbox       Toolbox       `yaml:"toolbox"`
+	// Dir is where Load read this slice from: drills re-read kubox.yaml there in a later process.
+	Dir string `yaml:"-"`
 }
 
 type App struct {
@@ -95,6 +98,7 @@ func Load(dir string) (*Slice, string, error) {
 	if err := yaml.Unmarshal(b, &s); err != nil {
 		return nil, "", fmt.Errorf("parse kubox.yaml: %w", err)
 	}
+	s.Dir = filepath.Dir(path)
 	if err := s.Validate(); err != nil {
 		return nil, "", err
 	}
@@ -104,6 +108,9 @@ func Load(dir string) (*Slice, string, error) {
 func (s *Slice) Validate() error {
 	if s.Name == "" {
 		return fmt.Errorf("kubox.yaml: name is required")
+	}
+	if !validName(s.Name) {
+		return fmt.Errorf("invalid environment name %q: must be a lowercase RFC 1123 label (a-z, 0-9, '-')", s.Name)
 	}
 	if s.App.Image == "" {
 		return fmt.Errorf("kubox.yaml: app.image is required (the tag `kubox build` produces and `up` deploys)")
@@ -167,6 +174,9 @@ func (s *Slice) Validate() error {
 		if s.App.HealthCheck.Path[0] != '/' {
 			return fmt.Errorf("kubox.yaml: app.healthcheck.path must start with '/', got %q", s.App.HealthCheck.Path)
 		}
+		if !shellSafePath(s.App.HealthCheck.Path) {
+			return fmt.Errorf("kubox.yaml: app.healthcheck.path contains characters that are not safe to run in a shell: %q", s.App.HealthCheck.Path)
+		}
 		if s.App.HealthCheck.InitialDelaySeconds == 0 {
 			s.App.HealthCheck.InitialDelaySeconds = 5
 		}
@@ -185,16 +195,89 @@ func (s *Slice) Validate() error {
 			if d.Volume.Path == "" {
 				return fmt.Errorf("kubox.yaml: dependencies[%d] %q volume.path is required", i, d.Name)
 			}
+			if !shellSafePath(d.Volume.Path) {
+				return fmt.Errorf("kubox.yaml: dependencies[%d] %q volume.path must be an absolute path without shell metacharacters, got %q", i, d.Name, d.Volume.Path)
+			}
+		}
+	}
+	// Parse here: deploy.go hands these to resource.MustParse, which panics on bad input.
+	qty := func(field, v string) error {
+		if v == "" {
+			return nil
+		}
+		if _, err := resource.ParseQuantity(v); err != nil {
+			return fmt.Errorf("kubox.yaml: %s: invalid quantity %q", field, v)
+		}
+		return nil
+	}
+	qtys := [][2]string{
+		{"quotas.cpu", s.Quotas.CPU},
+		{"quotas.memory", s.Quotas.Memory},
+		{"quotas.pods", s.Quotas.Pods},
+		{"app.resources.requestsCPU", s.App.Resources.RequestsCPU},
+		{"app.resources.requestsMemory", s.App.Resources.RequestsMemory},
+		{"app.resources.limitsCPU", s.App.Resources.LimitsCPU},
+		{"app.resources.limitsMemory", s.App.Resources.LimitsMemory},
+	}
+	for i, d := range s.Dependencies {
+		p := fmt.Sprintf("dependencies[%d]", i)
+		qtys = append(qtys,
+			[2]string{p + ".resources.requestsCPU", d.Resources.RequestsCPU},
+			[2]string{p + ".resources.requestsMemory", d.Resources.RequestsMemory},
+			[2]string{p + ".resources.limitsCPU", d.Resources.LimitsCPU},
+			[2]string{p + ".resources.limitsMemory", d.Resources.LimitsMemory},
+		)
+		if d.Volume != nil {
+			qtys = append(qtys, [2]string{p + ".volume.size", d.Volume.Size})
+		}
+	}
+	for _, q := range qtys {
+		if err := qty(q[0], q[1]); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (s *Slice) AppServiceName() string { return s.Name }
-
-func (s *Slice) AppEndpoint() string {
-	return fmt.Sprintf("%s.%s.svc.cluster.local:%d", s.AppServiceName(), EnvNamespace(s.Name), s.App.Port)
+// SetName re-checks a name that came from a flag; Load validated the file's.
+func (s *Slice) SetName(name string) error {
+	s.Name = name
+	return s.Validate()
 }
+
+// validName: EnvNamespace prefixes it, and Kubernetes namespaces are lowercase RFC 1123 labels.
+func validName(name string) bool {
+	if name == "" || name[0] == '-' || name[len(name)-1] == '-' {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// shellSafePath: drills interpolate these paths into `sh -c`, so nothing may escape the quoting.
+func shellSafePath(p string) bool {
+	if p == "" || p[0] != '/' {
+		return false
+	}
+	for _, r := range p {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '/', r == '.', r == '-', r == '_', r == '~', r == '%',
+			r == '+', r == '=', r == '@', r == ':', r == ',', r == '?':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Slice) AppServiceName() string { return s.Name }
 
 const (
 	DefaultRequestsCPU    = "50m"
@@ -210,8 +293,6 @@ func (r Resources) withDefaults() Resources {
 	}
 	return r
 }
-
-func (r Resources) IsZero() bool { return r.LimitsCPU == "" && r.LimitsMemory == "" }
 
 func EnvNamespace(envName string) string {
 	return "kubox-" + envName

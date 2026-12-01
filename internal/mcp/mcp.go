@@ -96,6 +96,12 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return n, s.w.Flush()
 }
 
+// rpcLine is one framed message plus the read error that ended it.
+type rpcLine struct {
+	data []byte
+	err  error
+}
+
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	r := bufio.NewReader(in)
 	w := &syncWriter{w: bufio.NewWriter(out)}
@@ -103,20 +109,35 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	var protoMu sync.Mutex
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	for {
-		line, err := r.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				s.dispatch(ctx, line, w, &proto, &protoMu)
-			}()
-		}
-		if err != nil {
-			if err == io.EOF {
-				return nil
+	// The stdin read blocks, so it runs in its own goroutine and the select below owns cancellation.
+	lines := make(chan rpcLine)
+	go func() {
+		for {
+			data, err := r.ReadBytes('\n')
+			lines <- rpcLine{data, err}
+			if err != nil {
+				return
 			}
-			return err
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case l := <-lines:
+			if len(bytes.TrimSpace(l.data)) > 0 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					s.dispatch(ctx, l.data, w, &proto, &protoMu)
+				}()
+			}
+			if l.err != nil {
+				if l.err == io.EOF {
+					return nil
+				}
+				return l.err
+			}
 		}
 	}
 }

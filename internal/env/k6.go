@@ -399,10 +399,11 @@ func extractK6JSON(stdout string) string {
 	return ""
 }
 
-func decodeThresh(raw json.RawMessage) (crossed, ok bool) {
+// decodeThresh: --summary-export booleans mean "threshold crossed" (verified on grafana/k6:0.54.0); handleSummary objects carry ok = passed.
+func decodeThresh(raw json.RawMessage) (passed, ok bool) {
 	var b bool
 	if err := json.Unmarshal(raw, &b); err == nil {
-		return b, true
+		return !b, true
 	}
 	var obj struct {
 		OK *bool `json:"ok"`
@@ -417,14 +418,14 @@ func extractThresholds(metrics map[string]k6Metric) map[string]K6Check {
 	out := map[string]K6Check{}
 	for name, m := range metrics {
 		for cond, raw := range m.Thresholds {
-			crossed, ok := decodeThresh(raw)
+			passed, ok := decodeThresh(raw)
 			if !ok {
 				continue
 			}
 			key := fmt.Sprintf("%s_%s", name, sanitizeThresholdKey(cond))
 			out[key] = K6Check{
 				Value: thresholdValue(m.Values, cond),
-				Pass:  !crossed,
+				Pass:  passed,
 			}
 		}
 	}

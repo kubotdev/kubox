@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -52,5 +53,25 @@ func TestConcurrentToolCalls(t *testing.T) {
 	if idxFast > idxSlow {
 		t.Fatalf("fast response should arrive before slow when calls run concurrently (slow@%d fast@%d):\n%s",
 			idxSlow, idxFast, out.String())
+	}
+}
+
+func TestServeStopsOnCancelledContext(t *testing.T) {
+	srv := &Server{Name: "t", Version: "0"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// An open pipe with no data: only the context can end the read.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, pr, io.Discard) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve kept blocking on a cancelled context")
 	}
 }

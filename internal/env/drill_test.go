@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -159,8 +160,17 @@ func TestRunDrillHappyPath(t *testing.T) {
 			t.Errorf("phase %s = %s (%s), want pass", name, ph.Status, ph.Message)
 		}
 	}
-	if len(res.Check.Findings) != 1 || res.Check.Findings[0].Metric != "recovery_seconds" {
-		t.Errorf("findings = %+v, want one recovery_seconds finding", res.Check.Findings)
+	if len(res.Check.Findings) != 1 {
+		t.Fatalf("findings = %+v, want exactly one", res.Check.Findings)
+	}
+	f := res.Check.Findings[0]
+	if f.Metric != "app_recovery_seconds" {
+		t.Errorf("metric = %q, want app_recovery_seconds (same metric as the failure finding)", f.Metric)
+	}
+	// A passing finding must satisfy the bound it states.
+	actual, err := strconv.ParseFloat(f.Actual, 64)
+	if err != nil || actual >= 2 {
+		t.Errorf("pass finding actual = %q (bound %q): %v", f.Actual, f.Expected, err)
 	}
 }
 

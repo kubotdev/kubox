@@ -19,20 +19,14 @@ func ResolveContextName(opts Options) string {
 		return opts.Context
 	}
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
+	// Without this the --kubeconfig path is ignored and the default file's context wins.
+	loading.ExplicitPath = opts.Kubeconfig
 	cfg := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, nil)
 	raw, err := cfg.RawConfig()
 	if err != nil {
 		return ""
 	}
 	return raw.CurrentContext
-}
-
-func NewClientset(opts Options) (*kubernetes.Clientset, error) {
-	cfg, err := BuildConfig(opts)
-	if err != nil {
-		return nil, err
-	}
-	return NewForConfig(cfg)
 }
 
 func BuildConfig(opts Options) (*rest.Config, error) {

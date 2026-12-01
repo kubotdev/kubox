@@ -24,7 +24,11 @@ import (
 // and refuses to run without it.
 func resolveLoadScript(sliceDir, script string) (string, error) {
 	if script != "" {
-		return env.ResolveScriptPath(sliceDir, script), nil
+		p := env.ResolveScriptPath(sliceDir, script)
+		if _, err := os.Stat(p); err != nil {
+			return "", usageErrf("k6 script not found: %s", script)
+		}
+		return p, nil
 	}
 	if sliceDir == "" {
 		return "", usageErrf("--script <file> is required (or pass --slice <dir> to use its tests/load.js)")
@@ -126,13 +130,16 @@ func newTestLoadCmd() *cobra.Command {
 				}
 				s, _, err := slice.Load(sliceDir)
 				if err != nil {
-					return err
+					return usageErrf("%v", err)
 				}
-				s.Name = envName
+				if err := s.SetName(envName); err != nil {
+					return usageErrf("%v", err)
+				}
 				if _, err := m.Create(ctx, s, ttlDur); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Environment %q created.\n", envName)
+				// stderr: --json owns stdout.
+				fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q created.\n", envName)
 			}
 
 			// Ensure cleanup.
@@ -140,7 +147,10 @@ func newTestLoadCmd() *cobra.Command {
 				defer func() {
 					dctx, dcancel := contextWithTimeout(cmd)
 					defer dcancel()
-					_ = m.Delete(dctx, envName)
+					if err := m.Delete(dctx, envName); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "kubox: delete environment %q: %v\n", envName, err)
+						return
+					}
 					fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q deleted.\n", envName)
 				}()
 			}
@@ -335,13 +345,16 @@ func newTestDrillCmd() *cobra.Command {
 				}
 				s, _, err := slice.Load(sliceDir)
 				if err != nil {
-					return err
+					return usageErrf("%v", err)
 				}
-				s.Name = envName
+				if err := s.SetName(envName); err != nil {
+					return usageErrf("%v", err)
+				}
 				if _, err := m.Create(ctx, s, ttlDur); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Environment %q created.\n", envName)
+				// stderr: --json owns stdout.
+				fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q created.\n", envName)
 			}
 
 			// Ensure cleanup.
@@ -349,7 +362,10 @@ func newTestDrillCmd() *cobra.Command {
 				defer func() {
 					dctx, dcancel := contextWithTimeout(cmd)
 					defer dcancel()
-					_ = m.Delete(dctx, envName)
+					if err := m.Delete(dctx, envName); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "kubox: delete environment %q: %v\n", envName, err)
+						return
+					}
 					fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q deleted.\n", envName)
 				}()
 			}
@@ -363,7 +379,7 @@ func newTestDrillCmd() *cobra.Command {
 						return err
 					}
 					if len(targets) == 0 {
-						return fmt.Errorf("environment %q has no dependencies to drill", envName)
+						return usageErrf("environment %q has no dependencies to drill", envName)
 					}
 				}
 			}

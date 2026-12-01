@@ -8,6 +8,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/kubotdev/kubox/internal/slice"
 )
 
 const (
@@ -15,12 +17,15 @@ const (
 	readyTimeout          = 180 * time.Second
 )
 
-func (m *Manager) refreshTTL(ctx context.Context, ns *corev1.Namespace, expires time.Time) error {
+func (m *Manager) refreshTTL(ctx context.Context, ns *corev1.Namespace, expires time.Time, s *slice.Slice) error {
 	updated := ns.DeepCopy()
 	if updated.Annotations == nil {
 		updated.Annotations = map[string]string{}
 	}
 	updated.Annotations[AnnotationExpiresAt] = expires.Format(time.RFC3339)
+	// Re-stamped on every resync: drills and the toolbox read these in a later process.
+	updated.Annotations[AnnotationSliceDir] = s.Dir
+	updated.Annotations[AnnotationToolboxImage] = s.Toolbox.Image
 	if _, err := m.Client.CoreV1().Namespaces().Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("refresh environment ttl: %w", err)
 	}

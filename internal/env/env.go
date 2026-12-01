@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -28,6 +29,8 @@ const (
 	AnnotationExpiresAt = "kubox.dev/expires-at"
 	// AnnotationSliceDir records where the slice was loaded from.
 	AnnotationSliceDir = "kubox.dev/slice-dir"
+	// AnnotationToolboxImage records the slice's toolbox.image override.
+	AnnotationToolboxImage = "kubox.dev/toolbox-image"
 )
 
 type Environment struct {
@@ -93,7 +96,11 @@ func (m *Manager) ensure(ctx context.Context, s *slice.Slice, ttl time.Duration)
 	createdAt := time.Now().UTC()
 	resync := false
 
-	if existing, err := m.Client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err == nil {
+	existing, err := m.Client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("check environment %s: %w", ns, err)
+	}
+	if err == nil {
 		switch {
 		case existing.Status.Phase == corev1.NamespaceTerminating:
 			if err := m.waitForNamespaceGone(ctx, ns); err != nil {
@@ -102,7 +109,7 @@ func (m *Manager) ensure(ctx context.Context, s *slice.Slice, ttl time.Duration)
 		case existing.Labels[LabelEnv] == s.Name:
 			resync = true
 			createdAt = existing.CreationTimestamp.Time.UTC()
-			if err := m.refreshTTL(ctx, existing, expires); err != nil {
+			if err := m.refreshTTL(ctx, existing, expires, s); err != nil {
 				return nil, err
 			}
 		default:
@@ -144,7 +151,18 @@ func (m *Manager) ensure(ctx context.Context, s *slice.Slice, ttl time.Duration)
 
 func (m *Manager) Delete(ctx context.Context, name string) error {
 	ns := slice.EnvNamespace(name)
-	err := m.Client.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{})
+	existing, err := m.Client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// kubox-<name> may also be hand-made: only kubox-labelled namespaces go.
+	if existing.Labels[LabelEnv] != name {
+		return fmt.Errorf("namespace %s exists but is not a kubox environment — refusing to delete it", ns)
+	}
+	err = m.Client.CoreV1().Namespaces().Delete(ctx, ns, metav1.DeleteOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -208,6 +226,7 @@ func (m *Manager) SweepExpired(ctx context.Context) ([]string, error) {
 	}
 	now := time.Now().UTC()
 	var deleted []string
+	var failed []error
 	for i := range list.Items {
 		ns := &list.Items[i]
 		if ns.Status.Phase == corev1.NamespaceTerminating {
@@ -221,9 +240,15 @@ func (m *Manager) SweepExpired(ctx context.Context) ([]string, error) {
 		if err != nil || !now.After(expires) {
 			continue
 		}
-		if err := m.Client.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{}); err == nil {
-			deleted = append(deleted, ns.Labels[LabelEnv])
+		if err := m.Client.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			failed = append(failed, fmt.Errorf("%s: %w", ns.Name, err))
+			continue
 		}
+		deleted = append(deleted, ns.Labels[LabelEnv])
+	}
+	// An environment that cannot be swept leaks: report it instead of dropping it.
+	if len(failed) > 0 {
+		return deleted, errors.Join(failed...)
 	}
 	return deleted, nil
 }
@@ -259,7 +284,9 @@ func (m *Manager) createNamespace(ctx context.Context, s *slice.Slice, ns string
 				LabelComponent: "environment",
 			},
 			Annotations: map[string]string{
-				AnnotationExpiresAt: expires.Format(time.RFC3339),
+				AnnotationExpiresAt:    expires.Format(time.RFC3339),
+				AnnotationSliceDir:     s.Dir,
+				AnnotationToolboxImage: s.Toolbox.Image,
 			},
 		},
 	}

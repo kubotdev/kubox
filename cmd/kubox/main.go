@@ -78,6 +78,8 @@ func main() {
 		"kubeconfig context to use")
 	root.PersistentFlags().DurationVar(&timeoutFlag, "timeout", 5*time.Minute,
 		"total wall-clock budget for the operation")
+	// A bad flag is a usage error (exit 64), like every other bad invocation.
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 
 	if err := root.ExecuteContext(ctx); err != nil {
 		var xe exitError
@@ -127,8 +129,13 @@ func newManager() (*env.Manager, error) {
 	m := env.NewManager(cs, cfg, "")
 	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scancel()
-	if swept, err := m.SweepExpired(sctx); err == nil && len(swept) > 0 {
+	swept, err := m.SweepExpired(sctx)
+	if len(swept) > 0 {
 		fmt.Fprintf(os.Stderr, "kubox: swept expired environment(s): %s\n", strings.Join(swept, ", "))
+	}
+	// TTL enforcement is what stops environments leaking — never swallow its failure.
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kubox: sweep expired environments: %v\n", err)
 	}
 	return m, nil
 }

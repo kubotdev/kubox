@@ -74,6 +74,17 @@ func TestEnsureCreateThenResync(t *testing.T) {
 	if _, err := cs.CoreV1().PersistentVolumeClaims(first.Namespace).Get(ctx, "inventory-data", metav1.GetOptions{}); err != nil {
 		t.Fatalf("pvc inventory-data missing: %v", err)
 	}
+	created, err := cs.CoreV1().Namespaces().Get(ctx, first.Namespace, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without it volume-survives errors out and the health probe falls back to TCP.
+	if created.Annotations[AnnotationSliceDir] != s.Dir {
+		t.Errorf("slice-dir annotation = %q, want %q", created.Annotations[AnnotationSliceDir], s.Dir)
+	}
+	if created.Annotations[AnnotationToolboxImage] != s.Toolbox.Image {
+		t.Errorf("toolbox-image annotation = %q, want %q", created.Annotations[AnnotationToolboxImage], s.Toolbox.Image)
+	}
 	inv, err := cs.AppsV1().Deployments(first.Namespace).Get(ctx, "inventory", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)

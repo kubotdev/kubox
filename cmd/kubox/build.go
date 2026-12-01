@@ -52,7 +52,7 @@ func newBuildCmd() *cobra.Command {
 func runBuild(ctx context.Context, sliceDir string, noLoad bool, w io.Writer) (string, error) {
 	s, dir, err := slice.Load(sliceDir)
 	if err != nil {
-		return "", err
+		return "", usageErrf("%v", err)
 	}
 	if s.App.Build == nil {
 		return "", usageErrf("kubox.yaml: app.build.context is required for kubox build (or use an image from a registry directly)")

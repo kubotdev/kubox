@@ -40,84 +40,6 @@ func (m *Manager) runExec(ctx context.Context, envName string, command []string)
 	return m.ExecToolbox(ctx, envName, command)
 }
 
-func (m *Manager) ExecOnce(ctx context.Context, envName, image string, command []string, mounts []Mount) (*ExecResult, error) {
-	ns := slice.EnvNamespace(envName)
-	name := fmt.Sprintf("kubox-run-%d", time.Now().UnixNano()%1e9)
-
-	var volMounts []corev1.VolumeMount
-	var volumes []corev1.Volume
-	for _, mt := range mounts {
-		volMounts = append(volMounts, corev1.VolumeMount{Name: mt.Name, MountPath: mt.MountPath})
-		if mt.ConfigMapName != "" {
-			volumes = append(volumes, corev1.Volume{
-				Name: mt.Name,
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{Name: mt.ConfigMapName},
-					},
-				},
-			})
-		}
-	}
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ns,
-			Labels:    commonLabels(envName, "runner"),
-		},
-		Spec: corev1.PodSpec{
-			RestartPolicy:      corev1.RestartPolicyNever,
-			ServiceAccountName: "kubox-toolbox",
-			Containers: []corev1.Container{{
-				Name:         "run",
-				Image:        image,
-				Command:      command,
-				VolumeMounts: volMounts,
-				Resources: corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{
-						corev1.ResourceCPU:    resource.MustParse("50m"),
-						corev1.ResourceMemory: resource.MustParse("64Mi"),
-					},
-				},
-			}},
-			Volumes: volumes,
-		},
-	}
-	if _, err := m.Client.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
-		return nil, fmt.Errorf("create runner pod: %w", err)
-	}
-	defer func() {
-		_ = m.Client.CoreV1().Pods(ns).Delete(context.WithoutCancel(ctx), name, metav1.DeleteOptions{})
-	}()
-
-	deadline := time.Now().Add(10 * time.Minute)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("runner pod %s timed out", name)
-		}
-		p, err := m.Client.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return nil, err
-		}
-		switch p.Status.Phase {
-		case corev1.PodSucceeded, corev1.PodFailed:
-			return m.collectPodResult(ctx, ns, name, "run", p)
-		}
-		if reason, msg := podStartupFailure(p); reason != "" {
-			return nil, fmt.Errorf("runner pod failed to start: %s: %s", reason, msg)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
-	}
-}
-
 type Mount struct {
 	Name          string
 	MountPath     string
@@ -151,8 +73,15 @@ func (m *Manager) collectPodResult(ctx context.Context, ns, name, container stri
 }
 
 func (m *Manager) ensureToolbox(ctx context.Context, envName, ns string) error {
+	want := m.toolboxImage
+	if n, err := m.Client.CoreV1().Namespaces().Get(ctx, ns, metav1.GetOptions{}); err == nil {
+		if img := n.Annotations[AnnotationToolboxImage]; img != "" {
+			want = img
+		}
+	}
 	pod, err := m.Client.CoreV1().Pods(ns).Get(ctx, toolboxName, metav1.GetOptions{})
-	if err == nil && pod.Status.Phase == corev1.PodRunning {
+	if err == nil && pod.Status.Phase == corev1.PodRunning &&
+		len(pod.Spec.Containers) > 0 && pod.Spec.Containers[0].Image == want {
 		return nil
 	}
 
@@ -182,7 +111,7 @@ func (m *Manager) ensureToolbox(ctx context.Context, envName, ns string) error {
 			ServiceAccountName: "kubox-toolbox",
 			Containers: []corev1.Container{{
 				Name:    toolboxName,
-				Image:   m.toolboxImage,
+				Image:   want,
 				Command: []string{"sh", "-c", "while true; do sleep 3600; done"},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{

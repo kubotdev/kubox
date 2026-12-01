@@ -22,7 +22,7 @@ func newExecCmd() *cobra.Command {
 	var ttl string
 	var sliceDir string
 	cmd := &cobra.Command{
-		Use:   "exec [env-name] -- <command> [args...]",
+		Use:   "exec <env-name> -- <command> [args...]",
 		Short: "Run a command inside an environment's toolbox pod",
 		Long: "Runs a command inside the environment's toolbox pod — a helper " +
 			"container with kubectl, curl, and common shell tools.\n\n" +
@@ -33,14 +33,17 @@ func newExecCmd() *cobra.Command {
 		DisableFlagParsing: false,
 		TraverseChildren:   true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// pflag keeps everything after `--` in Args; ArgsLenAtDash says where.
 			cmdArgs := cmd.Flags().Args()
+			dash := cmd.Flags().ArgsLenAtDash()
 			var envName string
 			var runCmd []string
-
-			sepIdx := indexOf(os.Args, "--")
-			if sepIdx >= 0 {
-				envName = firstNonFlag(cmdArgs)
-				runCmd = os.Args[sepIdx+1:]
+			if dash >= 0 {
+				if dash == 0 {
+					return usageErrf("exec requires an environment name before `--`")
+				}
+				envName = cmdArgs[0]
+				runCmd = cmdArgs[dash:]
 			} else {
 				if len(cmdArgs) < 2 {
 					return usageErrf("exec requires a command after `--`")
@@ -73,21 +76,26 @@ func newExecCmd() *cobra.Command {
 				}
 				s, _, err := slice.Load(sliceDir)
 				if err != nil {
-					return err
+					return usageErrf("%v", err)
 				}
-				s.Name = envName
+				if err := s.SetName(envName); err != nil {
+					return usageErrf("%v", err)
+				}
 				if _, err := m.Create(ctx, s, ttlDur); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Environment %q created.\n", envName)
+				fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q created.\n", envName)
 			}
 
 			if deleteAfter {
 				defer func() {
 					dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Minute)
 					defer dcancel()
-					_ = m.Delete(dctx, envName)
-					fmt.Fprintf(cmd.OutOrStdout(), "Environment %q deleted.\n", envName)
+					if err := m.Delete(dctx, envName); err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "kubox: delete environment %q: %v\n", envName, err)
+						return
+					}
+					fmt.Fprintf(cmd.ErrOrStderr(), "Environment %q deleted.\n", envName)
 				}()
 			}
 
@@ -171,22 +179,4 @@ func newStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func indexOf(args []string, target string) int {
-	for i, a := range args {
-		if a == target {
-			return i
-		}
-	}
-	return -1
-}
-
-func firstNonFlag(args []string) string {
-	for _, a := range args {
-		if !strings.HasPrefix(a, "-") {
-			return a
-		}
-	}
-	return ""
 }

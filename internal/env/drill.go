@@ -224,11 +224,11 @@ func buildDrillCheck(checkType string, detail DrillDetail, rec *phaseRecorder, s
 func passFinding(phases []DrillPhase, timeout time.Duration) Finding {
 	depReady := phaseDuration(phases, "dependency_ready")
 	appRec := phaseDuration(phases, "app_recovered")
-	total := phaseDuration(phases, "inject") + depReady + appRec
+	// Same metric and bound as the app_recovered failure finding, so Actual never exceeds Expected on a pass.
 	return Finding{
-		Metric:   "recovery_seconds",
+		Metric:   "app_recovery_seconds",
 		Expected: fmt.Sprintf("<%s", timeout),
-		Actual:   fmt.Sprintf("%.1f", total.Seconds()),
+		Actual:   fmt.Sprintf("%.1f", appRec.Seconds()),
 		Message: fmt.Sprintf("dependency restarted in %s; app recovered %s after injection",
 			depReady.Round(100*time.Millisecond), appRec.Round(100*time.Millisecond)),
 	}

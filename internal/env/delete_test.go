@@ -44,3 +44,17 @@ func TestDeleteMissingEnvIsNoop(t *testing.T) {
 		t.Fatalf("Delete missing env should be nil, got %v", err)
 	}
 }
+
+// kubox-shop may also be a hand-made namespace: only kubox-labelled ones go.
+func TestDeleteRefusesForeignNamespace(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: slice.EnvNamespace("shop")}}
+	cs := fake.NewSimpleClientset(ns)
+	m := NewManager(cs, nil, "")
+
+	if err := m.Delete(context.Background(), "shop"); err == nil {
+		t.Fatal("Delete of a non-kubox namespace should be refused")
+	}
+	if _, err := cs.CoreV1().Namespaces().Get(context.Background(), ns.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("namespace should still exist: %v", err)
+	}
+}

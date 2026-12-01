@@ -31,10 +31,12 @@ func newUpCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, _, err := slice.Load(args[0])
 			if err != nil {
-				return err
+				return usageErrf("%v", err)
 			}
 			if name != "" {
-				s.Name = name
+				if err := s.SetName(name); err != nil {
+					return usageErrf("%v", err)
+				}
 			}
 			ttlDur, err := slice.ParseTTL(ttl)
 			if err != nil {
